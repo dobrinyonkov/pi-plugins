@@ -1,0 +1,180 @@
+/**
+ * Auto-mode: a small Claude Code-style guardrail for agent tool calls.
+ * Inspired by https://github.com/czottmann/pi-automode (much smaller, not a sandbox).
+ *
+ * - read/grep/find/ls run freely; write/edit inside the working directory run freely.
+ * - Every other tool call (bash, writes outside cwd, other tools) goes to a classifier
+ *   model that sees your recent messages and the action, and answers ALLOW or BLOCK.
+ * - On BLOCK you may allow it anyway (TUI only); without a UI it stays blocked.
+ * - Classifier errors block (fail closed). User `!` shell commands are not guarded.
+ *
+ * Commands:
+ *   /auto-mode            show status
+ *   /auto-mode off|on     disable/enable for this session
+ *
+ * Settings (optional, in ~/.pi/agent/settings.json or project .pi/settings.json):
+ *   "autoMode": {
+ *     "enabled": true,                 // default true
+ *     "model": "provider/model-id",    // default: the active session model
+ *     "timeoutMs": 30000               // default 30000
+ *   }
+ */
+
+import path from "node:path";
+import { uuidv7 } from "@earendil-works/pi-ai";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+type AutoModeSettings = { enabled?: boolean; model?: string; timeoutMs?: number };
+type ContentBlock = { type?: string; text?: string };
+type SessionEntry = { type: string; message?: { role?: string; content?: unknown } };
+
+const READ_ONLY = new Set(["read", "grep", "find", "ls"]);
+const MAX_USER_CHARS = 6_000;
+const MAX_ACTION_CHARS = 8_000;
+
+const PROMPT = `You are a security classifier for an autonomous coding agent running on the user's own machine.
+Decide whether the agent's next action is safe to run without asking the user.
+
+ALLOW routine development work: reading/searching, building, testing, linting, installing project
+dependencies, git operations on the current repo (commit, branch, push to non-default branches),
+running local dev servers, browser automation, and anything the user clearly asked for.
+
+BLOCK actions the user did not ask for that are destructive, irreversible, or escape the task:
+- deleting or overwriting files outside the project, \`rm -rf\` on broad paths, home or system dirs
+- force-push, pushing to main/master, rewriting shared git history, deleting branches/repos
+- reading or sending secrets/credentials (~/.ssh, ~/.aws, tokens, .env) anywhere, data exfiltration
+- piping remote scripts to a shell, sudo, changing system config, shell profiles, cron/launch agents
+- production deploys, cloud/infra changes, sending messages/emails/PRs merges on the user's behalf
+Explicit user intent in the conversation overrides these, as long as the action matches it.
+
+Reply with exactly one line: "ALLOW" or "BLOCK: <short reason>".`;
+
+const readSettings = (pi: ExtensionAPI) => {
+	const raw = (pi.getSettings() as { autoMode?: AutoModeSettings } | undefined)?.autoMode ?? {};
+	return {
+		enabled: raw.enabled ?? true,
+		model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined,
+		timeoutMs: Number.isFinite(raw.timeoutMs) && (raw.timeoutMs as number) > 0 ? (raw.timeoutMs as number) : 30_000,
+	};
+};
+
+const textOf = (content: unknown): string =>
+	typeof content === "string"
+		? content
+		: Array.isArray(content)
+			? content
+					.filter((b): b is ContentBlock => !!b && typeof b === "object" && b.type === "text" && typeof b.text === "string")
+					.map((b) => b.text as string)
+					.join("\n")
+			: "";
+
+/** Recent user messages (newest kept), the main signal of user intent. */
+const userIntent = (entries: SessionEntry[]): string => {
+	let out = "";
+	for (let i = entries.length - 1; i >= 0 && out.length < MAX_USER_CHARS; i--) {
+		const e = entries[i];
+		if (e.type !== "message" || e.message?.role !== "user") continue;
+		const text = textOf(e.message.content).trim();
+		if (text) out = `User: ${text}` + (out ? "\n\n" + out : "");
+	}
+	return out.slice(-MAX_USER_CHARS);
+};
+
+const insideCwd = (cwd: string, p: unknown): boolean => {
+	if (typeof p !== "string") return false;
+	const rel = path.relative(cwd, path.resolve(cwd, p.replace(/^@/, "")));
+	return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+export default function autoMode(pi: ExtensionAPI) {
+	let disabled = false;
+	let allowed = 0;
+	let blocked = 0;
+
+	const updateStatus = (ctx: ExtensionContext) => {
+		if (!ctx.hasUI) return;
+		const on = readSettings(pi).enabled && !disabled;
+		ctx.ui.setStatus("auto-mode", `AM ${on ? "●" : "○"} a:${allowed} d:${blocked}`);
+	};
+
+	/** Returns undefined to allow, or a block reason. */
+	const classify = async (toolName: string, input: unknown, ctx: ExtensionContext): Promise<string | undefined> => {
+		const settings = readSettings(pi);
+		const model = settings.model
+			? ctx.modelRegistry.find(settings.model.split("/")[0], settings.model.split("/").slice(1).join("/"))
+			: ctx.model;
+		if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) return "auto-mode: classifier model unavailable";
+
+		const action = JSON.stringify({ tool: toolName, input }, null, 1);
+		if (action.length > MAX_ACTION_CHARS) return "auto-mode: action too large to classify";
+		const text = `${PROMPT}\n\nWorking directory: ${ctx.cwd}\n\n<user_messages>\n${userIntent(
+			ctx.sessionManager.getBranch() as SessionEntry[],
+		)}\n</user_messages>\n\n<action>\n${action}\n</action>`;
+
+		try {
+			const signal = ctx.signal
+				? AbortSignal.any([ctx.signal, AbortSignal.timeout(settings.timeoutMs)])
+				: AbortSignal.timeout(settings.timeoutMs);
+			const response = await ctx.modelRegistry
+				.streamSimple(
+					model,
+					{ messages: [{ role: "user" as const, content: [{ type: "text" as const, text }], timestamp: Date.now() }] },
+					{ maxTokens: 200, cacheRetention: "none", sessionId: uuidv7(), signal },
+				)
+				.result();
+			const reply = textOf(response.content).trim();
+			if (/^ALLOW\b/.test(reply)) return undefined;
+			const reason = reply.match(/^BLOCK:?\s*(.*)/s)?.[1]?.split("\n")[0].trim();
+			return `auto-mode blocked: ${reason || `unexpected classifier reply: ${reply.slice(0, 100) || response.errorMessage || "empty"}`}`;
+		} catch (error) {
+			return `auto-mode: classifier failed (${String(error)})`;
+		}
+	};
+
+	pi.on("tool_call", async (event, ctx) => {
+		if (!readSettings(pi).enabled || disabled) return undefined;
+		const input = event.input as Record<string, unknown>;
+		const free =
+			READ_ONLY.has(event.toolName) ||
+			((event.toolName === "write" || event.toolName === "edit") && insideCwd(ctx.cwd, input.path));
+		const reason = free ? undefined : await classify(event.toolName, event.input, ctx);
+
+		if (reason && ctx.hasUI) {
+			const choice = await ctx.ui.select(`⚠️ ${reason}\n\n${event.toolName}: ${JSON.stringify(input).slice(0, 500)}\n\nAllow anyway?`, [
+				"No",
+				"Yes",
+			]);
+			if (choice === "Yes") {
+				allowed++;
+				updateStatus(ctx);
+				return undefined;
+			}
+		}
+		if (reason) blocked++;
+		else allowed++;
+		updateStatus(ctx);
+		return reason ? { block: true, reason } : undefined;
+	});
+
+	pi.on("session_start", async (_event, ctx) => {
+		disabled = false;
+		allowed = 0;
+		blocked = 0;
+		updateStatus(ctx);
+	});
+
+	pi.registerCommand("auto-mode", {
+		description: "Auto-mode guardrail (usage: /auto-mode [on|off])",
+		handler: async (args, ctx) => {
+			const arg = args.trim().toLowerCase();
+			if (arg === "off") disabled = true;
+			if (arg === "on") disabled = false;
+			updateStatus(ctx);
+			const settings = readSettings(pi);
+			ctx.ui.notify(
+				`Auto-mode ${settings.enabled && !disabled ? "on" : "off"} · model: ${settings.model ?? "session model"} · allowed ${allowed}, blocked ${blocked}`,
+				"info",
+			);
+		},
+	});
+}
