@@ -99,14 +99,20 @@ const textOf = (content: unknown): string =>
 					.join("\n")
 			: "";
 
-/** Recent user messages (newest kept), the main signal of user intent. */
+/** Recent user messages and assistant bash tool calls (newest kept), as context for the classifier. */
 const userIntent = (entries: SessionEntry[]): string => {
 	let out = "";
 	for (let i = entries.length - 1; i >= 0 && out.length < MAX_USER_CHARS; i--) {
 		const e = entries[i];
-		if (e.type !== "message" || e.message?.role !== "user") continue;
-		const text = textOf(e.message.content).trim();
-		if (text) out = `User: ${text}` + (out ? "\n\n" + out : "");
+		if (e.type === "message" && e.message?.role === "user") {
+			const text = textOf(e.message.content).trim();
+			if (text) out = `User: ${text}` + (out ? "\n\n" + out : "");
+		} else if (e.type === "tool_call" && (e as unknown as Record<string, unknown>).toolName === "bash") {
+			const cmd = ((e as unknown as Record<string, unknown>).input as Record<string, unknown> | undefined)?.command;
+			if (typeof cmd === "string" && cmd.trim()) {
+				out = `Agent ran bash: ${cmd.trim().slice(0, 300)}` + (out ? "\n\n" + out : "");
+			}
+		}
 	}
 	return out.slice(-MAX_USER_CHARS);
 };
