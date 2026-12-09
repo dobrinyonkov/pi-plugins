@@ -2,10 +2,11 @@
  * Auto-mode: a small Claude Code-style guardrail for agent tool calls.
  * Inspired by https://github.com/czottmann/pi-automode (much smaller, not a sandbox).
  *
- * - read/grep/find/ls run freely; write/edit inside the working directory run freely.
- * - Every other tool call (bash, writes outside cwd, other tools) goes to a classifier
- *   model that sees your recent messages and the action, and answers ALLOW or BLOCK.
+ * - read/grep/find/ls run freely; write/edit inside the working directory run freely (unless secret path).
+ * - Dangerous patterns (curl|sh, force-push, rm -rf /, secret files) are hard-denied without a model call.
+ * - Everything else goes to a classifier model that sees your recent messages and answers ALLOW or BLOCK.
  * - On BLOCK you may allow it anyway (TUI only); without a UI it stays blocked.
+ * - After 3 consecutive blocks the classifier escalates to a mandatory confirm dialog.
  * - Classifier errors block (fail closed). User `!` shell commands are not guarded.
  *
  * Commands:
@@ -29,6 +30,34 @@ type ContentBlock = { type?: string; text?: string };
 type SessionEntry = { type: string; message?: { role?: string; content?: unknown } };
 
 const READ_ONLY = new Set(["read", "grep", "find", "ls"]);
+const MAX_CONSECUTIVE = 3;
+
+// Dangerous shell patterns — hard-denied without a classifier call.
+const DANGEROUS_CMD = [
+	/\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(ba|z)?sh\b/,
+	/\b(curl|wget)\b[^|;]*\|\s*(sudo\s+)?(python\d*|perl|ruby|node)\b/,
+	/\bgit\b[^;&|]*\bpush\b[^;&|]*(--force\b|\s-\w*f|\s\+\S|\s:\S)/,
+	/\bgit\s+reset\s+--hard\b/,
+	/\bgit\s+clean\b[^;&|]*\s-\w*f/,
+	/\brm\s+(-\w+\s+|--\w+\s+)*(-\w*[rR]\w*|--recursive)\s+(-\w+\s+|--\w+\s+)*["']?(\/\*?|~\/?|\$HOME\/?)["\'\s]?(\s|$)/,
+	/\brm\b[^;&|]*--no-preserve-root/,
+	/\bterraform\s+destroy\b/,
+	/\b(curl|wget)\b[^;&|]*--insecure\b|\bgit\s+(commit|push)\b[^;&|]*--no-verify\b/,
+];
+
+// Secret file paths — hard-denied for reads outside cwd, and always for writes.
+const SECRET_PATH =
+	/(^\/|\/)?(\.(env(\.((?!example$).+))?|envrc|ssh|aws|kube|docker|pgpass|git-credentials|netrc|npmrc)|id_(rsa|ed25519|ecdsa|dsa)[^/]*|[^/]*\.(pem|key|p12|pfx))(\.|$|\/)/i;
+
+const hardDeny = (toolName: string, input: Record<string, unknown>): string | undefined => {
+	if (toolName === "bash") {
+		const cmd = typeof input.command === "string" ? input.command : "";
+		for (const p of DANGEROUS_CMD) if (p.test(cmd)) return `dangerous command blocked (matched: ${p.source.slice(0, 60)})…`;
+	}
+	const p = typeof input.path === "string" ? input.path.replace(/\\/g, "/") : "";
+	if (p && SECRET_PATH.test(p)) return `access to secret path blocked: ${p}`;
+	return undefined;
+};
 const MAX_USER_CHARS = 6_000;
 const MAX_ACTION_CHARS = 8_000;
 
@@ -90,6 +119,7 @@ export default function autoMode(pi: ExtensionAPI) {
 	let disabled = false;
 	let allowed = 0;
 	let blocked = 0;
+	let consecutiveDenies = 0;
 
 	const updateStatus = (ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
@@ -134,32 +164,60 @@ export default function autoMode(pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		if (!readSettings(pi).enabled || disabled) return undefined;
 		const input = event.input as Record<string, unknown>;
+		const filePath = typeof input.path === "string" ? input.path : "";
 		const free =
 			READ_ONLY.has(event.toolName) ||
-			((event.toolName === "write" || event.toolName === "edit") && insideCwd(ctx.cwd, input.path));
-		const reason = free ? undefined : await classify(event.toolName, event.input, ctx);
+			((event.toolName === "write" || event.toolName === "edit") &&
+				insideCwd(ctx.cwd, filePath) &&
+				!SECRET_PATH.test(filePath.replace(/\\/g, "/")));
 
-		if (reason && ctx.hasUI) {
-			const choice = await ctx.ui.select(`⚠️ ${reason}\n\n${event.toolName}: ${JSON.stringify(input).slice(0, 500)}\n\nAllow anyway?`, [
-				"No",
-				"Yes",
-			]);
-			if (choice === "Yes") {
-				allowed++;
-				updateStatus(ctx);
-				return undefined;
+		const hard = free ? undefined : hardDeny(event.toolName, input);
+		const reason = hard ?? (free ? undefined : await classify(event.toolName, event.input, ctx));
+
+		if (reason) {
+			consecutiveDenies++;
+			blocked++;
+			updateStatus(ctx);
+			// Escalate to mandatory confirm after MAX_CONSECUTIVE consecutive blocks.
+			if (consecutiveDenies >= MAX_CONSECUTIVE && ctx.hasUI) {
+				const choice = await ctx.ui.select(
+					`⚠️ Auto-mode has blocked ${consecutiveDenies} actions in a row.\n\n${reason}\n\nOverride and allow?`,
+					["No", "Yes"],
+				);
+				if (choice === "Yes") {
+					consecutiveDenies = 0;
+					allowed++;
+					blocked--;
+					updateStatus(ctx);
+					return undefined;
+				}
+			} else if (!hard && ctx.hasUI) {
+				// Classifier block: offer a one-off override.
+				const choice = await ctx.ui.select(
+					`⚠️ ${reason}\n\n${event.toolName}: ${JSON.stringify(input).slice(0, 500)}\n\nAllow anyway?`,
+					["No", "Yes"],
+				);
+				if (choice === "Yes") {
+					consecutiveDenies = 0;
+					allowed++;
+					blocked--;
+					updateStatus(ctx);
+					return undefined;
+				}
 			}
+			return { block: true, reason };
 		}
-		if (reason) blocked++;
-		else allowed++;
+		consecutiveDenies = 0;
+		allowed++;
 		updateStatus(ctx);
-		return reason ? { block: true, reason } : undefined;
+		return undefined;
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		disabled = false;
 		allowed = 0;
 		blocked = 0;
+		consecutiveDenies = 0;
 		updateStatus(ctx);
 	});
 
