@@ -4,6 +4,26 @@ Private collection of [pi](https://github.com/earendil-works/pi) coding-agent ex
 
 ## Extensions
 
+### `auto-mode`
+
+Port of [opencode-auto-mode](https://github.com/dobrinyonkov/opencode-auto-mode), modelled on Claude Code's auto mode. A second model reviews each tool call instead of letting everything run.
+
+```
+PI_AUTO_MODE=1 AUTO_MODE_MODEL=<provider/modelId[#thinkingLevel]> pi
+```
+
+- `PI_AUTO_MODE=1` turns it on. Otherwise the extension does nothing.
+- Classifier model: `autoMode.model` in settings, else `AUTO_MODE_MODEL`. Pick a small, cheap model. Without one, unknown actions are blocked.
+
+How it decides:
+
+1. Reads (`read`, `ls`, `find`) and `edit`/`write` inside the project are allowed. Secret files (`.env`, keys, `.ssh`, ...) and protected files (`package.json`, `.git/`, `.pi/`, rc files, ...) are not.
+2. Dangerous `bash` commands (`curl | sh`, force push, `reset --hard`, `rm -rf /`, ...) are blocked.
+3. Everything else (all other `bash`, `grep`, custom/MCP tools) goes to the classifier. It sees your recent messages and the action, never tool output. It must reply `ALLOW`; anything else, an error or a timeout (30s) is a block.
+4. After 3 blocks in a row you get a confirm dialog (TUI/RPC). Without a UI the call stays blocked.
+
+User `!` shell commands are not checked. This is a safety net, not a security boundary.
+
 ### `auto-title`
 
 Names the current session from its conversation, so the session selector shows a topic instead of the first message.
@@ -45,6 +65,12 @@ ln -s ../../../pi-plugins/extensions/auto-title.ts ~/.pi/agent/extensions/auto-t
 ```
 
 Then run `/reload` in a pi session, or start a new one.
+
+For a directory extension, link the directory: `ln -s ~/pi-plugins/extensions/auto-mode ~/.pi/agent/extensions/auto-mode`.
+
+## Test
+
+`bun test`
 
 Alternatively, point settings at the directory:
 
