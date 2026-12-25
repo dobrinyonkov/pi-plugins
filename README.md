@@ -55,6 +55,34 @@ Optional settings (global `~/.pi/agent/settings.json` or project `.pi/settings.j
 
 `model` defaults to the active session model. Point it at a cheap model to avoid spending main-model tokens.
 
+### `compact-tools`
+
+Compacts each tool call and its result into a single row in the transcript.
+
+- Collapsed rows show the tool call and a short result summary, for example `bash npm test → ✓ 8 lines · 1.2s`.
+- `Ctrl+O` still expands rows to reveal full arguments and tool output.
+- Works for built-in tools, custom tools, and MCP tools.
+
+Commands:
+
+```
+/compact-tools compact   one row per tool call + result (default)
+/compact-tools hidden    hide tool rows completely while collapsed
+/compact-tools off       use pi's built-in tool rendering
+```
+
+Mode changes apply to new tool rows; run `/reload` to re-render existing rows.
+
+Optional setting (global `~/.pi/agent/settings.json` or project `.pi/settings.json`):
+
+```json
+{
+  "compactTools": "compact"
+}
+```
+
+Allowed values are `"compact"`, `"hidden"`, and `"off"` (`false` also means off).
+
 ## Install
 
 Copy or symlink an extension into a discovered location:
@@ -62,6 +90,7 @@ Copy or symlink an extension into a discovered location:
 ```bash
 git clone git@github.com:dobrinyonkov/pi-plugins.git ~/pi-plugins
 ln -s ../../../pi-plugins/extensions/auto-title.ts ~/.pi/agent/extensions/auto-title.ts
+ln -s ../../../pi-plugins/extensions/compact-tools.ts ~/.pi/agent/extensions/compact-tools.ts
 ```
 
 Then run `/reload` in a pi session, or start a new one.
