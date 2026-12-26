@@ -62,17 +62,28 @@ function getTextOutput(result: any): string {
 }
 
 function firstNonEmptyLine(text: string): string {
-	for (const line of text.split("\n")) {
+	let index = 0;
+	while (index < text.length) {
+		const newline = text.indexOf("\n", index);
+		const line = newline < 0 ? text.slice(index) : text.slice(index, newline);
 		const trimmed = oneLine(line);
 		if (trimmed) return trimmed;
+		if (newline < 0) break;
+		index = newline + 1;
 	}
 	return "";
 }
 
 function countLines(text: string): number {
-	const trimmed = text.trim();
-	if (!trimmed) return 0;
-	return trimmed.split("\n").length;
+	const start = text.search(/\S/);
+	if (start < 0) return 0;
+	let end = text.length;
+	while (end > start && /\s/.test(text[end - 1]!)) end--;
+	let lines = 1;
+	for (let i = text.indexOf("\n", start); i >= 0 && i < end; i = text.indexOf("\n", i + 1)) {
+		lines++;
+	}
+	return lines;
 }
 
 function formatDuration(ms: number | undefined): string {

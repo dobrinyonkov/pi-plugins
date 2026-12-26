@@ -71,6 +71,8 @@ export const scanDirectories = async (options: ScanOptions): Promise<string[]> =
 
 	while (frontier.length > 0) {
 		if (options.signal?.aborted) return results
+		frontier = frontier.filter(({ depth }) => depth < options.levels)
+		if (frontier.length === 0) break
 		const nextFrontier: Array<{ dir: string; depth: number }> = []
 
 		const listings = await Promise.all(
@@ -85,13 +87,16 @@ export const scanDirectories = async (options: ScanOptions): Promise<string[]> =
 		)
 
 		for (const { dir, depth, entries } of listings) {
-			if (depth >= options.levels) continue
-			entries.sort((a, b) => a.name.localeCompare(b.name))
-			for (const entry of entries) {
+			const children = entries.filter(
+				(entry) =>
+					!entry.isSymbolicLink() &&
+					entry.isDirectory() &&
+					(options.includeHidden || !entry.name.startsWith(".")) &&
+					!exclude.has(entry.name),
+			)
+			children.sort((a, b) => a.name.localeCompare(b.name))
+			for (const entry of children) {
 				if (options.signal?.aborted) return results
-				if (entry.isSymbolicLink() || !entry.isDirectory()) continue
-				if (!options.includeHidden && entry.name.startsWith(".")) continue
-				if (exclude.has(entry.name)) continue
 				const fullPath = join(dir, entry.name)
 				results.push(fullPath)
 				if (depth + 1 < options.levels) {
@@ -154,8 +159,7 @@ const tokenize = (query: string): string[] =>
 		.split(/\s+/)
 		.filter(Boolean)
 
-const scoreToken = (token: string, relPath: string): number | undefined => {
-	const base = relPath.includes("/") ? relPath.slice(relPath.lastIndexOf("/") + 1) : relPath
+const scoreToken = (token: string, relPath: string, base: string): number | undefined => {
 	if (base === token) return -1000
 	if (base.startsWith(token)) return -800 + base.length * 0.01
 	const baseIndex = base.indexOf(token)
@@ -171,20 +175,22 @@ const scoreToken = (token: string, relPath: string): number | undefined => {
 export const rankDirectories = (directories: string[], query: string, root: string): string[] => {
 	const tokens = tokenize(query)
 	if (tokens.length === 0) {
-		return [...directories].sort((a, b) => {
-			const depthA = relativeToRoot(root, a).split("/").filter(Boolean).length
-			const depthB = relativeToRoot(root, b).split("/").filter(Boolean).length
-			return depthA - depthB || a.localeCompare(b)
-		})
+		const prepared = directories.map((path) => ({
+			path,
+			depth: relativeToRoot(root, path).split("/").filter(Boolean).length,
+		}))
+		prepared.sort((a, b) => a.depth - b.depth || a.path.localeCompare(b.path))
+		return prepared.map((item) => item.path)
 	}
 
 	const scored: Array<{ path: string; score: number }> = []
 	for (const dir of directories) {
 		const relPath = relativeToRoot(root, dir).toLowerCase()
+		const base = relPath.includes("/") ? relPath.slice(relPath.lastIndexOf("/") + 1) : relPath
 		let total = 0
 		let matched = true
 		for (const token of tokens) {
-			const score = scoreToken(token, relPath)
+			const score = scoreToken(token, relPath, base)
 			if (score === undefined) {
 				matched = false
 				break

@@ -35,17 +35,25 @@ export const sessionTitle = (info: SessionLike): string => {
   return "(untitled session)"
 }
 
-export const prepareSession = <T extends SessionLike>(info: T): PreparedSession<T> => ({
-  info,
-  title: sessionTitle(info),
-  nameLower: (info.name ?? "").toLowerCase(),
-  cwdLower: (info.cwd ?? "").toLowerCase(),
-  firstLower: normalizeSingleLine(info.firstMessage ?? "").toLowerCase(),
-  contentLower: (info.allMessagesText ?? "").toLowerCase(),
-  idLower: (info.id ?? "").toLowerCase(),
-  pathLower: (info.path ?? "").toLowerCase(),
-  modifiedMs: info.modified instanceof Date ? info.modified.getTime() : new Date(info.modified).getTime(),
-})
+export const prepareSession = <T extends SessionLike>(info: T): PreparedSession<T> => {
+  const title = sessionTitle(info)
+  let contentLower: string | undefined
+  return {
+    info,
+    title,
+    nameLower: (info.name ?? "").toLowerCase(),
+    cwdLower: (info.cwd ?? "").toLowerCase(),
+    firstLower: normalizeSingleLine(info.firstMessage ?? "").toLowerCase(),
+    // Lowercasing a full transcript can be expensive. Defer it until a
+    // search actually needs to inspect the session contents.
+    get contentLower() {
+      return (contentLower ??= (info.allMessagesText ?? "").toLowerCase())
+    },
+    idLower: (info.id ?? "").toLowerCase(),
+    pathLower: (info.path ?? "").toLowerCase(),
+    modifiedMs: info.modified instanceof Date ? info.modified.getTime() : new Date(info.modified).getTime(),
+  }
+}
 
 const tokenize = (query: string): string[] =>
   query
@@ -62,6 +70,7 @@ export const rankSessions = <T extends SessionLike>(
   sessions: PreparedSession<T>[],
   query: string,
   now: number = Date.now(),
+  includeContent: boolean = true,
 ): PreparedSession<T>[] => {
   const tokens = tokenize(query)
   if (tokens.length === 0) {
@@ -89,7 +98,10 @@ export const rankSessions = <T extends SessionLike>(
       consider(session.firstLower, -180)
       consider(session.idLower, -150)
       consider(session.pathLower, -140)
-      consider(session.contentLower, -40)
+      // A content match can never score below -40. If metadata already
+      // matched better, touching contentLower would force lowercasing the
+      // whole transcript for no benefit.
+      if (includeContent && (best === undefined || best > -40)) consider(session.contentLower, -40)
 
       if (best === undefined) {
         const fuzzy = fuzzyMatch(token, metadata)
@@ -108,6 +120,93 @@ export const rankSessions = <T extends SessionLike>(
     const ageDays = Math.max(0, (now - session.modifiedMs) / 86_400_000)
     total += Math.min(120, ageDays * 1.5)
     scored.push({ session, score: total })
+  }
+
+  scored.sort((a, b) => a.score - b.score || b.session.modifiedMs - a.session.modifiedMs)
+  return scored.map((entry) => entry.session)
+}
+
+export interface RankSessionsAsyncOptions {
+  now?: number
+  signal?: AbortSignal
+  yieldEveryMs?: number
+  getContent: (session: PreparedSession<SessionLike>) => Promise<string>
+  skipContent?: (session: PreparedSession<SessionLike>, token: string) => boolean
+}
+
+/**
+ * Async transcript-aware ranking. Metadata is scored first; transcript text is
+ * fetched only for sessions that actually need it, and work yields between
+ * sessions so the TUI stays responsive while typing.
+ */
+export const rankSessionsAsync = async <T extends SessionLike>(
+  sessions: PreparedSession<T>[],
+  query: string,
+  options: RankSessionsAsyncOptions,
+): Promise<PreparedSession<T>[]> => {
+  const tokens = tokenize(query)
+  if (tokens.length === 0) {
+    return [...sessions].sort((a, b) => b.modifiedMs - a.modifiedMs)
+  }
+
+  const { now = Date.now(), signal, yieldEveryMs = 8, getContent } = options
+  const scored: Array<{ session: PreparedSession<T>; score: number }> = []
+  let lastYield = Date.now()
+
+  const maybeYield = async () => {
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted")
+    if (Date.now() - lastYield < yieldEveryMs) return
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted")
+    lastYield = Date.now()
+  }
+
+  for (const session of sessions) {
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted")
+    let total = 0
+    let allMatched = true
+    let contentLower: string | undefined
+    const metadata = `${session.title} ${session.cwdLower} ${session.firstLower}`
+
+    for (const token of tokens) {
+      let best: number | undefined
+      const consider = (text: string, base: number) => {
+        const idx = text.indexOf(token)
+        if (idx < 0) return
+        const value = base + Math.min(idx, 200)
+        if (best === undefined || value < best) best = value
+      }
+
+      consider(session.nameLower, -500)
+      consider(session.cwdLower, -320)
+      consider(session.firstLower, -180)
+      consider(session.idLower, -150)
+      consider(session.pathLower, -140)
+      if (best === undefined || best > -40) {
+        if (!options.skipContent?.(session, token)) {
+          if (contentLower === undefined) contentLower = await getContent(session)
+          consider(contentLower, -40)
+        }
+      }
+
+      if (best === undefined) {
+        const fuzzy = fuzzyMatch(token, metadata)
+        if (fuzzy.matches) best = 100 + fuzzy.score
+      }
+
+      if (best === undefined) {
+        allMatched = false
+        break
+      }
+      total += best
+    }
+
+    if (allMatched) {
+      const ageDays = Math.max(0, (now - session.modifiedMs) / 86_400_000)
+      total += Math.min(120, ageDays * 1.5)
+      scored.push({ session, score: total })
+    }
+    await maybeYield()
   }
 
   scored.sort((a, b) => a.score - b.score || b.session.modifiedMs - a.session.modifiedMs)
@@ -151,18 +250,23 @@ export const fuzzyMatch = (query: string, text: string): { matches: boolean; sco
 export const buildMatchPreview = <T extends SessionLike>(
   candidate: PreparedSession<T>,
   query: string,
+  contentLower?: string | null,
+  rawText?: string,
 ): string | undefined => {
   const tokens = tokenize(query)
-  for (const token of tokens) {
-    const idx = candidate.contentLower.indexOf(token)
-    if (idx < 0) continue
-    const original = candidate.info.allMessagesText ?? ""
-    const start = Math.max(0, idx - 40)
-    const end = Math.min(original.length, idx + token.length + 100)
-    let snippet = normalizeSingleLine(original.slice(start, end))
-    if (start > 0) snippet = `…${snippet}`
-    if (end < original.length) snippet = `${snippet}…`
-    if (snippet) return snippet
+  const content = contentLower === undefined ? candidate.contentLower : contentLower
+  if (content) {
+    for (const token of tokens) {
+      const idx = content.indexOf(token)
+      if (idx < 0) continue
+      const original = rawText ?? candidate.info.allMessagesText ?? ""
+      const start = Math.max(0, idx - 40)
+      const end = Math.min(original.length, idx + token.length + 100)
+      let snippet = normalizeSingleLine(original.slice(start, end))
+      if (start > 0) snippet = `…${snippet}`
+      if (end < original.length) snippet = `${snippet}…`
+      if (snippet) return snippet
+    }
   }
   const first = normalizeSingleLine(candidate.info.firstMessage ?? "")
   if (first && first !== "(no messages)") return first

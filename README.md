@@ -23,9 +23,13 @@ Replace `provider/model-id` with a configured model. `PI_AUTO_MODE=1` (on), `PI_
 How it decides:
 
 1. Ordinary project reads (`read`, `ls`, `find`) pass locally. Sensitive or out-of-project reads go to review. Explicit symlink paths and multiply linked files are blocked; use the actual target instead.
-2. Local shell checks block common destructive and dynamic commands. Other shell commands still require review.
-3. The classifier receives up to five recent user messages, the working directory and full arguments, including **file contents for writes, edit diffs and grep filters**. This sends data to the configured provider and can incur usage charges. Oversized actions, incomplete responses, errors, timeouts (30s) and replies other than exactly `ALLOW` are blocked.
+2. Local shell checks block common destructive and dynamic commands. Exact `true` passes locally. Literal benchmark scripts and simple listing assignments still require review.
+3. The classifier receives up to five recent user messages, up to six tool outcome summaries, matching paths of unchanged files created by successful project writes since session start or reload, the working directory and full arguments, including **file contents for writes, edit diffs and grep filters**. This sends data to the configured provider and can incur usage charges. Oversized actions, incomplete responses, errors, timeouts (30s) and replies other than exactly `ALLOW` are blocked.
 4. After three consecutive review or shell denials, TUI/RPC can prompt for approval of the last action. Without a UI it stays blocked.
+
+Reasoning defaults to off unless a thinking level is specified. Truncated classifier responses get one retry (2,048 → 4,096 tokens) within the same 30-second deadline.
+
+Review decisions in `~/.pi/agent/auto-mode.jsonl` (or under `PI_CODING_AGENT_DIR`). The private append-only log records timestamps, hashed session/call IDs, action category, rule or error category, final decision, elapsed milliseconds and any override. It omits commands, arguments, prompts and free-text reasons. Rotate manually as needed.
 
 User `!` shell commands are not checked. This is a safety net, not a security boundary.
 

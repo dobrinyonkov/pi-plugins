@@ -1,5 +1,6 @@
 // Actions/resources come from toAction() in index.ts: read/ls = path, write/edit = "edit" path, find = "glob" pattern, bash = "shell" command.
 // pi has no permission config, so ask-by-default reads (.env) are left to the classifier here.
+import { opaque } from "./substitution"
 import { lstatSync } from "node:fs"
 import { posix } from "node:path"
 export type Verdict = "allow" | "deny" | "unknown"
@@ -7,7 +8,7 @@ export type Verdict = "allow" | "deny" | "unknown"
 // Reject opaque shell evaluation and common destructive operations locally.
 // A non-match never grants permission; the classifier must still approve.
 const DANGEROUS = [
-  /`|\$\(|\b(?:eval|exec)\s|\b(?:ba|da|z|k)?sh\s+-\w*c\b/,
+  /\b(?:eval|exec)\s|\b(?:ba|da|z|k)?sh\s+-\w*c\b/,
   /\b(?:curl|wget)\b[^;\n]*\|/,
   /\bgit\b[^;&|]*\b(?:reset\b[^;&|]*--hard|clean\b[^;&|]*--force|push\b[^;&|]*--delete)\b/,
   /\b(?:curl|wget)\b[^;&|]*\s-\w*k\b/,
@@ -22,6 +23,7 @@ const DANGEROUS = [
 // Check recursive deletion independently of flag order. This conservative token
 // scan is not a shell interpreter; no command is ever auto-allowed by it.
 function dangerousShell(command: string) {
+  if (opaque(command)) return true
   const normalized = command.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "")
   if (DANGEROUS.some((p) => p.test(command) || p.test(normalized))) return true
   for (const part of normalized.split(/[;&|]/)) {
@@ -58,6 +60,7 @@ const one = (action: string, r: string, cwd: string): Verdict => {
   const inside = (p: string) => p === cwd || p.startsWith(cwd + "/")
   if (action === "shell") {
     if (r.length > 32000) return "deny"
+    if (r === "true") return "allow"
     return dangerousShell(r) ? "deny" : "unknown"
   }
   if (action === "grep") return "unknown"
