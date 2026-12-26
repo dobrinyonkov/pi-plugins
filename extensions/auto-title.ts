@@ -194,7 +194,8 @@ export default function autoTitle(pi: ExtensionAPI) {
 								],
 							},
 							{
-								maxTokens: 64,
+								maxTokens: 1024,
+								reasoning: "off",
 								cacheRetention: "none",
 								sessionId: uuidv7(),
 								signal: AbortSignal.timeout(settings.timeoutMs),
@@ -207,13 +208,18 @@ export default function autoTitle(pi: ExtensionAPI) {
 				// Ignore provider errors and fall back locally.
 			}
 
-			// The session switched, or someone named it while we were thinking: back off.
-			if (ctx.sessionManager.getSessionId() !== sessionId) return;
-			if (pi.getSessionName() !== nameBefore) return;
+			// The session switched/reloaded, or someone named it while we were thinking: back off.
+			try {
+				if (ctx.sessionManager.getSessionId() !== sessionId) return;
+				if (pi.getSessionName() !== nameBefore) return;
 
-			title ??= naiveTitle(excerpt, settings.maxWords);
-			if (!title) return;
-			pi.setSessionName(title);
+				title ??= naiveTitle(excerpt, settings.maxWords);
+				if (!title) return;
+				pi.setSessionName(title);
+			} catch {
+				// Context became stale after a session replacement or reload.
+				return;
+			}
 		} finally {
 			inFlight = false;
 		}

@@ -60,6 +60,37 @@ Optional settings (global `~/.pi/agent/settings.json` or project `.pi/settings.j
 
 `model` defaults to the active session model. Point it at a cheap model to avoid spending main-model tokens.
 
+### `cd`
+
+Quickly jump to a directory by filtering. `/cd` scans subdirectories under a configurable root (home by default) up to a configurable nesting depth, then opens a searchable picker. Selecting a directory starts a new Pi session there.
+
+```
+/cd              open the directory picker
+/cd proj api     open pre-filtered
+```
+
+Keys:
+
+- type to filter (all tokens must match; supports fuzzy matching)
+- `↑`/`↓`, `PageUp`/`PageDown` to move
+- `Enter` to open a new session in the selected directory
+- `Esc` to cancel
+
+Optional setting (global `~/.pi/agent/settings.json` or project `.pi/settings.json`):
+
+```json
+{
+  "cd": {
+    "root": "~",
+    "levels": 2,
+    "includeHidden": false,
+    "exclude": ["node_modules", ".git", "dist", "build"]
+  }
+}
+```
+
+`root` defaults to `~` and accepts `~` expansion; relative paths resolve from home. `levels` (alias `depth`) is how many nesting levels below `root` to scan; `0` includes only the root itself. Symlinks are skipped. `exclude` replaces the default list of common build/dependency directories.
+
 ### `compact-tools`
 
 Compacts each tool call and its result into a single row in the transcript.
@@ -129,6 +160,7 @@ git clone git@github.com:dobrinyonkov/pi-plugins.git ~/pi-plugins
 ln -s ../../../pi-plugins/extensions/auto-title.ts ~/.pi/agent/extensions/auto-title.ts
 ln -s ../../../pi-plugins/extensions/compact-tools.ts ~/.pi/agent/extensions/compact-tools.ts
 ln -s ../../../pi-plugins/extensions/session-search ~/.pi/agent/extensions/session-search
+ln -s ../../../pi-plugins/extensions/cd ~/.pi/agent/extensions/cd
 ```
 
 Then run `/reload` in a pi session, or start a new one.
