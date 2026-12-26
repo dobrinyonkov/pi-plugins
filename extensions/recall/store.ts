@@ -116,7 +116,7 @@ export const openTranscriptStore = async (): Promise<TranscriptStore | null> => 
   try {
     const dir = getAgentDir()
     mkdirSync(dir, { recursive: true })
-    const filePath = join(dir, "session-search.sqlite")
+    const filePath = join(dir, "recall.sqlite")
     const db = await openDatabase(filePath)
     if (!db) return null
     return createStore(db)
@@ -125,7 +125,7 @@ export const openTranscriptStore = async (): Promise<TranscriptStore | null> => 
   }
 }
 
-const metadataCachePath = () => join(getAgentDir(), "session-search-metadata.json")
+const metadataCachePath = () => join(getAgentDir(), "recall-metadata.json")
 
 export interface CachedSessionMeta {
   mtimeMs: number

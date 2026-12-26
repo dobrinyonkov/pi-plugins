@@ -123,15 +123,15 @@ Optional setting (global `~/.pi/agent/settings.json` or project `.pi/settings.js
 
 Allowed values are `"compact"`, `"hidden"`, and `"off"` (`false` also means off).
 
-### `session-search`
+### `recall`
 
 Search and resume sessions across all projects on the machine.
 
-`/sessions` opens a picker over every session in the Pi session store (not just the current working directory), plus any extra session directories you configure. Search matches session names, working directories, session IDs/paths, first messages, and the full user/assistant transcript.
+`/recall` opens a picker over every session in the Pi session store (not just the current working directory), plus any extra session directories you configure. Search matches session names, working directories, session IDs/paths, first messages, and the full user/assistant transcript.
 
 ```
-/sessions              open the searchable picker
-/sessions auth bug     open the picker pre-filtered
+/recall                open the searchable picker
+/recall auth bug       open the picker pre-filtered
 ```
 
 Keys:
@@ -147,7 +147,7 @@ Optional setting (global `~/.pi/agent/settings.json` or project `.pi/settings.js
 
 ```json
 {
-  "sessionSearch": {
+  "recall": {
     "extraDirs": ["/path/to/other/session-dir", "~/another-sessions-dir"]
   }
 }
@@ -163,7 +163,7 @@ Copy or symlink an extension into a discovered location:
 git clone git@github.com:dobrinyonkov/pi-plugins.git ~/pi-plugins
 ln -s ../../../pi-plugins/extensions/auto-title.ts ~/.pi/agent/extensions/auto-title.ts
 ln -s ../../../pi-plugins/extensions/compact-tools.ts ~/.pi/agent/extensions/compact-tools.ts
-ln -s ../../../pi-plugins/extensions/session-search ~/.pi/agent/extensions/session-search
+ln -s ../../../pi-plugins/extensions/recall ~/.pi/agent/extensions/recall
 ln -s ../../../pi-plugins/extensions/cd ~/.pi/agent/extensions/cd
 ```
 

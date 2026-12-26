@@ -1,12 +1,12 @@
 /**
- * Session search & resume across all projects.
+ * Recall: search & resume sessions across all projects.
  *
- * `/sessions` opens a searchable picker over every session stored under the
+ * `/recall` opens a searchable picker over every session stored under the
  * Pi agent sessions directory (all project working directories), plus any
  * extra directories configured via settings:
  *
  *   {
- *     "sessionSearch": {
+ *     "recall": {
  *       "extraDirs": ["/path/to/other/sessions"]
  *     }
  *   }
@@ -23,8 +23,8 @@
  *   esc       cancel
  *
  * Usage:
- *   /sessions                open picker
- *   /sessions <query>        open picker pre-filtered
+ *   /recall                  open picker
+ *   /recall <query>          open picker pre-filtered
  */
 
 import {
@@ -471,9 +471,9 @@ const pickSessionFallback = async (
 	return sessions.find((session) => session.path === choice?.path);
 };
 
-export default function sessionSearchExtension(pi: ExtensionAPI) {
-	pi.registerCommand("sessions", {
-		description: "Search and resume sessions across all projects",
+export default function recallExtension(pi: ExtensionAPI) {
+	pi.registerCommand("recall", {
+		description: "Recall: search and resume sessions across all projects",
 		handler: async (args, ctx) => {
 			const extraDirs = collectExtraSessionDirs(pi.getSettings());
 

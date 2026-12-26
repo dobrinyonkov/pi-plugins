@@ -9,7 +9,7 @@ import {
   type SessionLike,
   sessionTitle,
   shortenCwd,
-} from "../extensions/session-search/search"
+} from "../extensions/recall/search"
 
 const session = (overrides: Partial<SessionLike> & { id: string }): SessionLike => ({
   path: `/sessions/${overrides.id}.jsonl`,
@@ -99,7 +99,7 @@ test("extra session dirs from settings are expanded, resolved, and deduped", () 
   expect(expandHome("~", "/home/me")).toBe("/home/me")
   const home = "/home/me"
   const dirs = collectExtraSessionDirs({
-    sessionSearch: {
+    recall: {
       extraDirs: ["~/chats", "/tmp/sessions", "/tmp/sessions", "", 42, "  ~/chats  "],
     },
   }, home)

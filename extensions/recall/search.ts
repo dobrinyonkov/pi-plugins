@@ -305,7 +305,7 @@ export const expandHome = (path: string, home: string = homedir()): string => {
 }
 
 export const collectExtraSessionDirs = (settings: unknown, home: string = homedir()): string[] => {
-  const raw = (settings as { sessionSearch?: { extraDirs?: unknown } } | undefined)?.sessionSearch?.extraDirs
+  const raw = (settings as { recall?: { extraDirs?: unknown } } | undefined)?.recall?.extraDirs
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
   const dirs: string[] = []
