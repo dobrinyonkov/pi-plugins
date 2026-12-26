@@ -6,21 +6,26 @@ Private collection of [pi](https://github.com/earendil-works/pi) coding-agent ex
 
 ### `auto-mode`
 
-Port of [opencode-auto-mode](https://github.com/dobrinyonkov/opencode-auto-mode), modelled on Claude Code's auto mode. A second model reviews each tool call instead of letting everything run.
+Port of [opencode-auto-mode](https://github.com/dobrinyonkov/opencode-auto-mode), modelled on Claude Code's auto mode. Local rules screen tool calls and a separate model request reviews actions that need judgment.
 
 ```
 PI_AUTO_MODE=1 AUTO_MODE_MODEL=<provider/modelId[#thinkingLevel]> pi
 ```
 
-- `PI_AUTO_MODE=1` turns it on. Otherwise the extension does nothing.
-- Classifier model: `autoMode.model` in settings, else `AUTO_MODE_MODEL`. Pick a small, cheap model. Without one, unknown actions are blocked.
+To persist across sessions, add this to `~/.pi/agent/settings.json` and run `/reload`:
+
+```json
+{ "autoMode": { "enabled": true, "model": "provider/model-id" } }
+```
+
+Replace `provider/model-id` with a configured model. `PI_AUTO_MODE=1` (on), `PI_AUTO_MODE=0` (off) and `AUTO_MODE_MODEL` override settings. The footer shows the selected classifier. Without a recognized model, actions needing review are blocked.
 
 How it decides:
 
-1. Reads (`read`, `ls`, `find`) and `edit`/`write` inside the project are allowed. Secret files (`.env`, keys, `.ssh`, ...) and protected files (`package.json`, `.git/`, `.pi/`, rc files, ...) are not.
-2. Dangerous `bash` commands (`curl | sh`, force push, `reset --hard`, `rm -rf /`, ...) are blocked.
-3. Everything else (all other `bash`, `grep`, custom/MCP tools) goes to the classifier. It sees your recent messages and the action, never tool output. It must reply `ALLOW`; anything else, an error or a timeout (30s) is a block.
-4. After 3 blocks in a row you get a confirm dialog (TUI/RPC). Without a UI the call stays blocked.
+1. Ordinary project reads (`read`, `ls`, `find`) pass locally. Sensitive or out-of-project reads go to review. Explicit symlink paths and multiply linked files are blocked; use the actual target instead.
+2. Local shell checks block common destructive and dynamic commands. Other shell commands still require review.
+3. The classifier receives up to five recent user messages, the working directory and full arguments, including **file contents for writes, edit diffs and grep filters**. This sends data to the configured provider and can incur usage charges. Oversized actions, incomplete responses, errors, timeouts (30s) and replies other than exactly `ALLOW` are blocked.
+4. After three consecutive review or shell denials, TUI/RPC can prompt for approval of the last action. Without a UI it stays blocked.
 
 User `!` shell commands are not checked. This is a safety net, not a security boundary.
 

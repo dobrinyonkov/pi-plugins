@@ -59,7 +59,7 @@ test("toAction maps pi tools onto rule actions", () => {
   expect(toAction("write", { path: "a", content: "x" })).toEqual({ action: "edit", resources: ["a"] })
   expect(toAction("find", { pattern: "*.ts", path: "src" }).resources).toEqual(["src/*.ts"])
   expect(toAction("grep", { pattern: "x", path: "." }).action).toBe("grep")
-  expect(toAction("mcp_x", { a: 1 })).toEqual({ action: "mcp_x", resources: ['{"a":1}'] })
+  expect(toAction("mcp_x", { a: 1 })).toEqual({ action: "custom", resources: ['{"a":1}'] })
   const c = (t: string, i: any) => { const a = toAction(t, i); return check(a.action, a.resources, "/p") }
   expect(c("find", { pattern: "*" })).toBe("allow")
   expect(c("find", { pattern: "*", path: "/etc" })).toBe("unknown")
