@@ -83,6 +83,38 @@ Optional setting (global `~/.pi/agent/settings.json` or project `.pi/settings.js
 
 Allowed values are `"compact"`, `"hidden"`, and `"off"` (`false` also means off).
 
+### `session-search`
+
+Search and resume sessions across all projects on the machine.
+
+`/sessions` opens a picker over every session in the Pi session store (not just the current working directory), plus any extra session directories you configure. Search matches session names, working directories, session IDs/paths, first messages, and the full user/assistant transcript.
+
+```
+/sessions              open the searchable picker
+/sessions auth bug     open the picker pre-filtered
+```
+
+Keys:
+
+- type to filter (multiple tokens must all match; transcript search is substring, metadata also allows fuzzy matching)
+- `↑`/`↓`, `PageUp`/`PageDown` to move
+- `Enter` to resume the selected session
+- `Esc` to cancel
+
+Sessions from different working directories are switched with Pi's normal resume flow, including the prompt to continue/fork when the original folder no longer exists. `(current)` marks the active session.
+
+Optional setting (global `~/.pi/agent/settings.json` or project `.pi/settings.json`):
+
+```json
+{
+  "sessionSearch": {
+    "extraDirs": ["/path/to/other/session-dir", "~/another-sessions-dir"]
+  }
+}
+```
+
+Extra directories are scanned in addition to the default Pi session directory; duplicate files are deduplicated by path. `~` is expanded.
+
 ## Install
 
 Copy or symlink an extension into a discovered location:
@@ -91,6 +123,7 @@ Copy or symlink an extension into a discovered location:
 git clone git@github.com:dobrinyonkov/pi-plugins.git ~/pi-plugins
 ln -s ../../../pi-plugins/extensions/auto-title.ts ~/.pi/agent/extensions/auto-title.ts
 ln -s ../../../pi-plugins/extensions/compact-tools.ts ~/.pi/agent/extensions/compact-tools.ts
+ln -s ../../../pi-plugins/extensions/session-search ~/.pi/agent/extensions/session-search
 ```
 
 Then run `/reload` in a pi session, or start a new one.
