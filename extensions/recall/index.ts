@@ -25,6 +25,7 @@
  * Usage:
  *   /recall                  open picker
  *   /recall <query>          open picker pre-filtered
+ *   /recall config ...       show/set/unset/reset settings
  */
 
 import {
@@ -57,6 +58,7 @@ import {
 	sessionTitle,
 	shortenCwd,
 } from "./search";
+import { handleSettingsCommand, listParam, PluginSettings, splitArgs } from "../lib/config";
 
 const MAX_VISIBLE = 8;
 
@@ -472,14 +474,39 @@ const pickSessionFallback = async (
 };
 
 export default function recallExtension(pi: ExtensionAPI) {
+	const settings = new PluginSettings("recall", () => (pi.getSettings() as { recall?: unknown }).recall);
+	const params = {
+		extraDirs: listParam("comma-separated extra session directories to scan (~ supported)"),
+	};
+	const extraDirs = () => collectExtraSessionDirs({ recall: settings.toObject() });
+	const describe = () => {
+		const dirs = extraDirs();
+		const lines = [`extraDirs: ${dirs.length ? dirs.join(", ") : "(none)"}`];
+		return lines;
+	};
+
 	pi.registerCommand("recall", {
-		description: "Recall: search and resume sessions across all projects",
+		description: "Recall: search and resume sessions across all projects (or /recall config)",
 		handler: async (args, ctx) => {
-			const extraDirs = collectExtraSessionDirs(pi.getSettings());
+			const tokens = splitArgs(args);
+			if (tokens[0]?.toLowerCase() === "config") {
+				await handleSettingsCommand({
+					command: "recall",
+					args: tokens.slice(1),
+					settings,
+					params,
+					ui: ctx.ui,
+					describe,
+					allowToggle: false,
+				});
+				return;
+			}
+
+			const dirs = extraDirs();
 
 			if (ctx.mode !== "tui") {
 				if (!ctx.hasUI) return;
-				const picked = await pickSessionFallback(ctx, extraDirs);
+				const picked = await pickSessionFallback(ctx, dirs);
 				if (picked) {
 					await ctx.switchSession(picked.path, {
 						withSession: async (nextCtx) => {
@@ -499,7 +526,7 @@ export default function recallExtension(pi: ExtensionAPI) {
 						keybindings,
 						done,
 						initialQuery: args,
-						extraDirs,
+						extraDirs: dirs,
 						currentPath,
 					}),
 				{ blocked: { kind: "question", message: "Search sessions" } },

@@ -2,5 +2,10 @@
   "name": "pi-plugins",
   "private": true,
   "type": "module",
-  "scripts": { "test": "bun test" }
+  "scripts": {
+    "test": "bun test"
+  },
+  "dependencies": {
+    "unbash": "6.0.6"
+  }
 }

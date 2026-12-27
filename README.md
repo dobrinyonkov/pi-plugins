@@ -4,9 +4,22 @@ Private collection of [pi](https://github.com/earendil-works/pi) coding-agent ex
 
 ## Extensions
 
+Every extension exposes a `config` subcommand to inspect and update its saved parameters without editing `settings.json`:
+
+```
+/<plugin> config                    show current parameters and usage
+/<plugin> config set <key> <value>  save a parameter (applies immediately)
+/<plugin> config unset <key>        remove a saved parameter (back to default)
+/<plugin> config reset              remove all saved settings for the plugin
+```
+
+Changes are persisted to the user settings file (`$PI_CODING_AGENT_DIR/settings.json`, default `~/.pi/agent/settings.json`). Extensions with an `enabled` parameter also accept `/<plugin> on` and `/<plugin> off`.
+
 ### `auto-mode`
 
 Port of [opencode-auto-mode](https://github.com/dobrinyonkov/opencode-auto-mode), modelled on Claude Code's auto mode. Local rules screen tool calls and a separate model request reviews actions that need judgment.
+
+Run `bun install --frozen-lockfile` in the repository before loading this extension to install the `unbash` parser.
 
 ```
 PI_AUTO_MODE=1 AUTO_MODE_MODEL=<provider/modelId[#thinkingLevel]> pi
@@ -20,11 +33,22 @@ To persist across sessions, add this to `~/.pi/agent/settings.json` and run `/re
 
 Replace `provider/model-id` with a configured model. `PI_AUTO_MODE=1` (on), `PI_AUTO_MODE=0` (off) and `AUTO_MODE_MODEL` override settings. The footer shows the selected classifier. Without a recognized model, actions needing review are blocked.
 
+Commands:
+
+```
+/auto-mode                 show current status and usage
+/auto-mode on|off          enable/disable and save to settings
+/auto-mode model <spec>    set classifier model and save to settings
+/auto-mode set <key> <v>   set a parameter (enabled, model)
+/auto-mode unset <key>     remove a saved parameter
+/auto-mode reset           remove all saved auto-mode settings
+```
+
 How it decides:
 
 1. Ordinary project reads (`read`, `ls`, `find`) pass locally. Sensitive or out-of-project reads go to review. Explicit symlink paths and multiply linked files are blocked; use the actual target instead.
-2. Local shell checks block common destructive and dynamic commands. Exact `true` passes locally. Literal benchmark scripts and simple listing assignments still require review.
-3. The classifier receives up to five recent user messages, up to six tool outcome summaries, matching paths of unchanged files created by successful project writes since session start or reload, the working directory and full arguments, including **file contents for writes, edit diffs and grep filters**. This sends data to the configured provider and can incur usage charges. Oversized actions, incomplete responses, errors, timeouts (30s) and replies other than exactly `ALLOW` are blocked.
+2. Bash syntax parsing and local rules block common destructive commands, parse failures and opaque substitutions. Exact `true` passes locally. Literal scripts, recognized diagnostic substitutions, browser evaluation, Docker exec and simple `curl` previews still require review.
+3. The classifier receives up to five user messages paired with the completed assistant text immediately before each reply (6,000 assistant characters total, newest pairs first for inclusion). This lets it interpret “yes, except #2” without treating assistant suggestions as permission. It also receives up to six tool outcome summaries, relevant unchanged session-created file paths, the working directory and full arguments, including **file contents for writes, edit diffs and grep filters**. On Linux, a matching PID reported by a successful background launch can supply a hint after checking user, working directory, executable and start time. File and process hints reset on reload or branch switch and never grant approval. This sends data to the configured provider and can incur usage charges. Oversized actions, incomplete responses, errors, timeouts (30s) and replies other than exactly `ALLOW` are blocked.
 4. After three consecutive review or shell denials, TUI/RPC can prompt for approval of the last action. Without a UI it stays blocked.
 
 Reasoning defaults to off unless a thinking level is specified. Truncated classifier responses get one retry (2,048 → 4,096 tokens) within the same 30-second deadline.
@@ -44,10 +68,15 @@ Names the current session from its conversation, so the session selector shows a
 Commands:
 
 ```
-/auto-title          regenerate the title now
-/auto-title off      disable for this session
-/auto-title on       re-enable for this session
+/auto-title                     regenerate the title now
+/auto-title on|off              enable/disable and save to settings
+/auto-title config              show current settings and usage
+/auto-title config set <key> <v>   set enabled, model, maxWords, or timeoutMs
+/auto-title config unset <key>     remove a saved parameter
+/auto-title config reset           remove all saved auto-title settings
 ```
+
+Parameter updates are saved to settings and apply immediately. `on`/`off` also reset the per-session disabled state.
 
 Optional settings (global `~/.pi/agent/settings.json` or project `.pi/settings.json`):
 
@@ -71,6 +100,13 @@ Quickly jump to a directory by filtering. `/cd` scans subdirectories under a con
 ```
 /cd              open the directory picker
 /cd proj api     open pre-filtered
+/cd config       show current settings and usage
+/cd config set levels 3
+/cd config set root ~/src
+/cd config set includeHidden on
+/cd config set exclude node_modules,.git,dist
+/cd config unset exclude
+/cd config reset
 ```
 
 Keys:
@@ -109,9 +145,14 @@ Commands:
 /compact-tools compact   one row per tool call + result (default)
 /compact-tools hidden    hide tool rows completely while collapsed
 /compact-tools off       use pi's built-in tool rendering
+/compact-tools status    show the current mode
+/compact-tools config    show settings and usage
+/compact-tools set mode <compact|hidden|off>
+/compact-tools unset mode
+/compact-tools reset
 ```
 
-Mode changes apply to new tool rows; run `/reload` to re-render existing rows.
+Mode changes are saved to settings and apply to new tool rows; run `/reload` to re-render existing rows.
 
 Optional setting (global `~/.pi/agent/settings.json` or project `.pi/settings.json`):
 
@@ -132,6 +173,10 @@ Search and resume sessions across all projects on the machine.
 ```
 /recall                open the searchable picker
 /recall auth bug       open the picker pre-filtered
+/recall config         show current settings and usage
+/recall config set extraDirs /path/a,~/sessions-b
+/recall config unset extraDirs
+/recall config reset
 ```
 
 Keys:

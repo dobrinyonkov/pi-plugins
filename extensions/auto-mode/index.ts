@@ -2,12 +2,13 @@ import { History } from "./history"
 import { audit } from "./audit"
 import { posix } from "node:path"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
-import { classify, type Generate } from "./classify"
+import { classify, type Generate, type Turn } from "./classify"
 import { check, linkedPath } from "./rules"
+import { boolParam, handleSettingsCommand, PluginSettings, splitArgs, stringParam } from "../lib/config"
 
 type Deps = {
   cwd: string
-  users: (sessionID: string) => Promise<string[]>
+  users: (sessionID: string) => Promise<Turn[]>
   generate?: Generate
   env?: Record<string, string | undefined>
   history?: () => string[]
@@ -108,21 +109,84 @@ export default function (pi: ExtensionAPI) {
   const denies = new Map<string, number>()
   let history = new History()
   let warned = false
-  pi.on("tool_execution_end", event => history.finish(event.toolCallId, !event.isError))
+  type AutoModeSettings = { enabled?: boolean; model?: string }
+  const settingsStore = new PluginSettings("autoMode", () => (pi.getSettings() as { autoMode?: AutoModeSettings }).autoMode)
+  // Runtime overrides applied by /auto-mode commands; reset on session_start.
+  let runtimeEnabled: boolean | undefined
+  let runtimeModel: string | null | undefined
   const config = () => {
-    const settings = (pi.getSettings() as { autoMode?: { enabled?: boolean; model?: string } }).autoMode
-    return {
-      enabled: process.env.PI_AUTO_MODE === undefined ? settings?.enabled === true : process.env.PI_AUTO_MODE === "1",
-      model: process.env.AUTO_MODE_MODEL || settings?.model,
-    }
+    const settings = (pi.getSettings() as { autoMode?: AutoModeSettings }).autoMode
+    const envEnabled = process.env.PI_AUTO_MODE === undefined ? undefined : process.env.PI_AUTO_MODE === "1"
+    const enabled = runtimeEnabled ?? envEnabled ?? settings?.enabled === true
+    const baseModel = process.env.AUTO_MODE_MODEL || (typeof settings?.model === "string" && settings.model.trim() ? settings.model.trim() : undefined)
+    const model = runtimeModel === null ? undefined : runtimeModel ?? baseModel
+    return { enabled, model }
   }
-  pi.on("session_start", (_, ctx) => {
-    history = new History()
-    const { enabled, model } = config()
+  const refreshStatus = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) return
+    const { enabled, model } = config()
     const ready = enabled && !!generator(ctx, model)
     ctx.ui.setStatus("auto-mode", enabled ? ready ? `Auto: ${model}` : "Auto: no classifier" : undefined)
-    if (enabled && !ready) ctx.ui.notify("Auto mode: classifier missing or unknown. Set autoMode.model or AUTO_MODE_MODEL. Unreviewed actions will be blocked.", "warning")
+    return ready
+  }
+  const params = {
+    enabled: boolParam("screen tool calls with auto mode"),
+    model: stringParam("classifier model (provider/modelId[#thinkingLevel])"),
+  }
+  const describe = () => {
+    const { enabled, model } = config()
+    const env = [
+      process.env.PI_AUTO_MODE !== undefined ? `PI_AUTO_MODE=${process.env.PI_AUTO_MODE}` : undefined,
+      process.env.AUTO_MODE_MODEL ? `AUTO_MODE_MODEL=${process.env.AUTO_MODE_MODEL}` : undefined,
+    ].filter(Boolean)
+    return [
+      `Auto mode: ${enabled ? "on" : "off"}`,
+      `model: ${model ?? "(not set)"}`,
+      ...(env.length ? [`environment override: ${env.join(", ")}`] : []),
+    ]
+  }
+  pi.on("tool_execution_end", event => history.finish(event.toolCallId, !event.isError, event.result?.content))
+  pi.on("session_tree", () => { history = new History(); denies.clear() })
+  pi.on("session_start", (_, ctx) => {
+    history = new History()
+    runtimeEnabled = undefined
+    runtimeModel = undefined
+    if (!ctx.hasUI) return
+    const ready = refreshStatus(ctx)
+    if (config().enabled && !ready) ctx.ui.notify("Auto mode: classifier missing or unknown. Set autoMode.model or AUTO_MODE_MODEL. Unreviewed actions will be blocked.", "warning")
+  })
+  pi.registerCommand("auto-mode", {
+    description: "Configure auto mode (usage: /auto-mode [status|on|off|model <spec>|set|unset|reset])",
+    handler: async (args, ctx) => {
+      const tokens = splitArgs(args)
+      if (tokens[0]?.toLowerCase() === "config") tokens.shift()
+      await handleSettingsCommand({
+        command: "auto-mode",
+        args: tokens,
+        settings: settingsStore,
+        params,
+        ui: ctx.ui,
+        describe,
+        onChange: (change) => {
+          if (change.action === "set") {
+            if (change.key === "enabled") runtimeEnabled = change.value === true
+            else if (change.key === "model") {
+              const value = typeof change.value === "string" ? change.value.trim() : ""
+              runtimeModel = value || null
+            }
+          } else if (change.action === "unset" && change.key === "enabled") {
+            runtimeEnabled = false
+          } else if (change.action === "unset" && change.key === "model") {
+            runtimeModel = null
+          } else {
+            runtimeEnabled = false
+            runtimeModel = null
+          }
+          const { enabled, model } = config()
+          ctx.ui.setStatus("auto-mode", enabled ? (generator(ctx, model) ? `Auto: ${model}` : "Auto: no classifier") : undefined)
+        },
+      })
+    },
   })
   pi.on("tool_call", async (event, ctx) => {
     const { enabled, model } = config()
@@ -152,19 +216,35 @@ export default function (pi: ExtensionAPI) {
     }
     const outcomes: string[] = []
     await evaluate({
-      history: () => outcomes.reverse().concat(tool === "bash" ? history.relevant(action.resources[0]) : []),
+      history: () => outcomes.reverse().concat(tool === "bash" ? history.relevant(action.resources[0], ctx.cwd) : []),
       cwd: ctx.cwd, signal: ctx.signal, env: { PI_AUTO_MODE: "1" }, generate: generator(ctx, model),
       users: async () => {
         const branch = ctx.sessionManager.getBranch()
-        const recent: string[] = []
-        for (let i = branch.length - 1; i >= 0 && recent.length < 5; i--) {
-          const entry: any = branch[i]
-          if (entry.type === "message" && entry.message.role === "toolResult" && outcomes.length < 6) {
-            const m = entry.message
+        const recent: { user: string; precedingAssistant?: string }[] = []
+        let reply: (typeof recent)[number] | undefined
+        let budget = 6000
+        for (let i = branch.length - 1; i >= 0; i--) {
+          const entry = branch[i]
+          if (entry.type === "compaction" || entry.type === "branch_summary") break
+          if (entry.type !== "message") continue
+          const m = entry.message
+          // Pair only adjacent, completed replies on this branch. Never attach
+          // later assistant commentary, hidden reasoning, tool inputs or output.
+          if (reply && m.role === "assistant" && m.stopReason === "stop" && !m.content.some(b => b.type === "toolCall")) {
+            const text = textOf(m.content)
+            if (text && text.length <= budget) {
+              reply.precedingAssistant = text
+              budget -= text.length
+            }
+          }
+          reply = undefined
+          if (recent.length === 5) break
+          if (m.role === "toolResult" && outcomes.length < 6) {
             outcomes.push(toAction(m.toolName, {}).action + (m.isError ? " failed" : " succeeded"))
           }
-          if (entry.type === "message" && entry.message.role === "user") {
-            recent.push(textOf(entry.message.content))
+          if (m.role === "user") {
+            reply = { user: textOf(m.content) }
+            recent.push(reply)
           }
         }
         return recent.reverse()
@@ -181,6 +261,7 @@ export default function (pi: ExtensionAPI) {
     const allowed = e.effect === "allow" || override === true
     log(e.rule ?? "error", allowed ? "allow" : "deny", override)
     if (!allowed) return { block: true, reason: e.message ?? "auto mode: blocked" }
+    if (tool === "bash") history.shell(event.toolCallId, ctx.cwd, action.resources[0])
     if (tool === "write" || tool === "edit") history.before(event.toolCallId, ctx.cwd, at(input.path))
   })
 }

@@ -19,6 +19,7 @@
  * Usage:
  *   /cd              open picker
  *   /cd foo bar      open picker pre-filtered
+ *   /cd config ...   show/set/unset/reset settings
  */
 
 import { randomUUID } from "node:crypto"
@@ -40,6 +41,15 @@ import {
 	truncateToWidth,
 } from "@earendil-works/pi-tui"
 import { rankDirectories, resolveCdConfig, scanDirectories, shortenHome } from "./dirs"
+import {
+	boolParam,
+	handleSettingsCommand,
+	intParam,
+	listParam,
+	PluginSettings,
+	splitArgs,
+	stringParam,
+} from "../lib/config"
 
 const MAX_VISIBLE = 10
 
@@ -363,11 +373,45 @@ const openDirectory = async (
 }
 
 export default function cdExtension(pi: ExtensionAPI) {
+	const settings = new PluginSettings("cd", () => (pi.getSettings() as { cd?: unknown }).cd);
+	const params = {
+		root: stringParam("root directory to scan (supports ~; default ~)"),
+		levels: intParam("nesting levels below root to scan (0-10; default 2)", { min: 0, max: 10 }),
+		includeHidden: boolParam("include hidden directories (default off)"),
+		exclude: listParam("comma-separated directory names to exclude (replaces defaults)"),
+	};
+
+	const describe = () => {
+		const home = homedir();
+		const config = resolveCdConfig(settings.toObject(), home);
+		return [
+			`root: ${shortenHome(config.root, home)}`,
+			`levels: ${config.levels}`,
+			`includeHidden: ${config.includeHidden ? "on" : "off"}`,
+			`exclude: ${config.exclude.length ? config.exclude.join(", ") : "(none)"}`,
+		];
+	};
+
 	pi.registerCommand("cd", {
-		description: "Filter and switch to a directory under the configured root",
+		description: "Filter and switch to a directory under the configured root (or /cd config)",
 		handler: async (args, ctx) => {
 			const home = homedir()
-			const config = resolveCdConfig(pi.getSettings().cd, home)
+
+			const tokens = splitArgs(args)
+			if (tokens[0]?.toLowerCase() === "config") {
+				await handleSettingsCommand({
+					command: "cd",
+					args: tokens.slice(1),
+					settings,
+					params,
+					ui: ctx.ui,
+					describe,
+					allowToggle: false,
+				})
+				return
+			}
+
+			const config = resolveCdConfig(settings.toObject(), home)
 
 			if (ctx.mode !== "tui") {
 				if (!ctx.hasUI) return

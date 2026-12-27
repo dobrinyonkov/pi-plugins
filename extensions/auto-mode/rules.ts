@@ -1,6 +1,6 @@
 // Actions/resources come from toAction() in index.ts: read/ls = path, write/edit = "edit" path, find = "glob" pattern, bash = "shell" command.
 // pi has no permission config, so ask-by-default reads (.env) are left to the classifier here.
-import { opaque } from "./substitution"
+import { screenShell } from "./substitution"
 import { lstatSync } from "node:fs"
 import { posix } from "node:path"
 export type Verdict = "allow" | "deny" | "unknown"
@@ -22,8 +22,9 @@ const DANGEROUS = [
 
 // Check recursive deletion independently of flag order. This conservative token
 // scan is not a shell interpreter; no command is ever auto-allowed by it.
-function dangerousShell(command: string) {
-  if (opaque(command)) return true
+function dangerousShell(source: string) {
+  const command = screenShell(source)
+  if (command === undefined) return true
   const normalized = command.replace(/\\\r?\n/g, "").replace(/["'\\]/g, "")
   if (DANGEROUS.some((p) => p.test(command) || p.test(normalized))) return true
   for (const part of normalized.split(/[;&|]/)) {

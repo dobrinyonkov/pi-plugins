@@ -16,12 +16,14 @@
  * Configure the initial mode in ~/.pi/agent/settings.json:
  *   "compactTools": "compact" | "hidden" | "off"
  *
- * Toggle at runtime with:
+ * Commands (changes are saved to settings):
  *   /compact-tools [compact|hidden|off]
+ *   /compact-tools config [status|set mode <mode>|unset mode|reset]
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Container, Text, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { setTopLevelSetting, splitArgs, unsetTopLevelSetting } from "./lib/config";
 
 type Mode = "compact" | "hidden" | "off";
 
@@ -270,6 +272,8 @@ class CompactRow {
 	}
 }
 
+const MODES = ["compact", "hidden", "off"] as const;
+
 export default function (pi: ExtensionAPI) {
 	let mode: Mode = "compact";
 
@@ -376,26 +380,88 @@ export default function (pi: ExtensionAPI) {
 		};
 	});
 
-	pi.registerCommand("compact-tools", {
-		description: "Compact tool calls/results into one row: compact | hidden | off",
-		handler: async (args, ctx) => {
-			const requested = args.trim().toLowerCase();
-			if (!requested) {
-				ctx.ui.notify(
-					`Compact tool rows mode: ${mode}. Usage: /compact-tools [compact|hidden|off]`,
-					"info",
-				);
-				return;
-			}
-			if (requested !== "compact" && requested !== "hidden" && requested !== "off") {
-				ctx.ui.notify("Usage: /compact-tools [compact|hidden|off]", "error");
-				return;
-			}
-			mode = requested;
+	const isMode = (value: string): value is Mode => MODES.includes(value as Mode);
+
+	const persistMode = (next: Mode): string | undefined => {
+		try {
+			if (next === "compact") unsetTopLevelSetting("compactTools");
+			else setTopLevelSetting("compactTools", next);
+			return undefined;
+		} catch (error) {
+			return error instanceof Error ? error.message : String(error);
+		}
+	};
+
+	const usage = "Usage: /compact-tools [compact|hidden|off|status|mode <mode>|set mode <mode>|unset mode|reset]";
+
+	const applyMode = (
+		next: Mode,
+		ctx: { ui: { notify: (message: string, level?: "info" | "warning" | "error") => void } },
+		silent = false,
+	) => {
+		mode = next;
+		const error = persistMode(next);
+		if (error) {
+			ctx.ui.notify(`compact-tools: could not save mode: ${error}`, "error");
+			return;
+		}
+		if (!silent) {
 			ctx.ui.notify(
 				`Compact tool rows mode: ${mode}. Applies to new tool rows; run /reload to re-render existing rows.`,
 				"info",
 			);
+		}
+	};
+
+	pi.registerCommand("compact-tools", {
+		description: "Compact tool calls/results into one row: compact | hidden | off (or config)",
+		handler: async (args, ctx) => {
+			const tokens = splitArgs(args);
+			if (tokens[0]?.toLowerCase() === "config") tokens.shift();
+			const first = tokens[0]?.toLowerCase();
+
+			if (tokens.length === 0 || first === "status") {
+				ctx.ui.notify(`Compact tool rows mode: ${mode}\n${usage}`, "info");
+				return;
+			}
+
+			if (tokens.length === 1 && isMode(first!)) {
+				applyMode(first!, ctx);
+				return;
+			}
+
+			if (first === "mode" && tokens.length === 2) {
+				const value = tokens[1]!.toLowerCase();
+				if (!isMode(value)) {
+					ctx.ui.notify(`compact-tools: expected mode compact, hidden, or off; got "${tokens[1]}"`, "error");
+					return;
+				}
+				applyMode(value, ctx);
+				return;
+			}
+
+			if (first === "set" && tokens.length === 3 && tokens[1]!.toLowerCase() === "mode") {
+				const value = tokens[2]!.toLowerCase();
+				if (!isMode(value)) {
+					ctx.ui.notify(`compact-tools: expected mode compact, hidden, or off; got "${tokens[2]}"`, "error");
+					return;
+				}
+				applyMode(value, ctx);
+				return;
+			}
+
+			if (first === "unset" && tokens.length === 2 && tokens[1]!.toLowerCase() === "mode") {
+				applyMode("compact", ctx);
+				return;
+			}
+
+			if (first === "reset" && tokens.length === 1) {
+				applyMode("compact", ctx);
+				return;
+			}
+
+			ctx.ui.notify(usage, "error");
 		},
 	});
+
 }

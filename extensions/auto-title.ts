@@ -6,8 +6,9 @@
  * the session selector shows a meaningful name instead of the first message.
  *
  * Commands:
- *   /auto-title           regenerate the title now
- *   /auto-title off|on    disable/enable for this session
+ *   /auto-title                 regenerate the title now
+ *   /auto-title on|off          enable/disable and save to settings
+ *   /auto-title config ...      show/set/unset/reset saved parameters
  *
  * Settings (optional, in ~/.pi/agent/settings.json or project .pi/settings.json):
  *   "autoTitle": {
@@ -23,6 +24,15 @@
 
 import { uuidv7 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	boolParam,
+	handleSettingsCommand,
+	intParam,
+	isSettingsInvocation,
+	PluginSettings,
+	splitArgs,
+	stringParam,
+} from "./lib/config";
 
 type AutoTitleSettings = {
 	enabled?: boolean;
@@ -42,8 +52,10 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_PROMPT_CHARS = 4_000;
 const MAX_TITLE_CHARS = 60;
 
-const readSettings = (pi: ExtensionAPI): Required<Omit<AutoTitleSettings, "model">> & { model?: string } => {
-	const raw = (pi.getSettings() as { autoTitle?: AutoTitleSettings } | undefined)?.autoTitle ?? {};
+const readSettings = (
+	rawSettings: AutoTitleSettings | undefined,
+): Required<Omit<AutoTitleSettings, "model">> & { model?: string } => {
+	const raw = rawSettings ?? {};
 	return {
 		enabled: raw.enabled ?? true,
 		model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : undefined,
@@ -148,6 +160,10 @@ export default function autoTitle(pi: ExtensionAPI) {
 	let disabled = false;
 	let attempted = false;
 	let inFlight = false;
+	const settingsStore = new PluginSettings(
+		"autoTitle",
+		() => (pi.getSettings() as { autoTitle?: AutoTitleSettings } | undefined)?.autoTitle,
+	);
 
 	const reset = () => {
 		disabled = false;
@@ -156,7 +172,7 @@ export default function autoTitle(pi: ExtensionAPI) {
 	};
 
 	const generate = async (ctx: ExtensionContext, opts: { force?: boolean } = {}): Promise<void> => {
-		const settings = readSettings(pi);
+		const settings = readSettings(settingsStore.toObject() as AutoTitleSettings);
 		if (!opts.force && (!settings.enabled || disabled)) return;
 		if (ctx.mode === "print" || ctx.mode === "json") return;
 		if (inFlight) return;
@@ -244,19 +260,50 @@ export default function autoTitle(pi: ExtensionAPI) {
 		reset();
 	});
 
+	const params = {
+		enabled: boolParam("generate titles automatically"),
+		model: stringParam("model to use (provider/modelId); default: active session model"),
+		maxWords: intParam("maximum words in a title", { min: 1, max: 50 }),
+		timeoutMs: intParam("model request timeout in milliseconds", { min: 1000, max: 300000 }),
+	};
+
+	const describe = () => {
+		const raw = settingsStore.toObject() as AutoTitleSettings;
+		const settings = readSettings(raw);
+		return [
+			`Auto-title: ${settings.enabled ? "on" : "off"}${disabled ? " (disabled this session)" : ""}`,
+			`model: ${settings.model ?? "(active session model)"}`,
+			`maxWords: ${settings.maxWords}`,
+			`timeoutMs: ${settings.timeoutMs}`,
+		];
+	};
+
 	pi.registerCommand("auto-title", {
-		description: "Regenerate the session title (usage: /auto-title [on|off])",
+		description: "Regenerate the session title or manage settings (usage: /auto-title [config|on|off|status])",
 		handler: async (args, ctx) => {
-			const arg = args.trim().toLowerCase();
-			if (arg === "off") {
-				disabled = true;
-				ctx.ui.notify("Auto-title disabled for this session", "info");
-				return;
-			}
-			if (arg === "on") {
-				disabled = false;
-				attempted = false;
-				ctx.ui.notify("Auto-title enabled for this session", "info");
+			const tokens = splitArgs(args);
+			if (tokens[0]?.toLowerCase() === "config") tokens.shift();
+			if (isSettingsInvocation(tokens, params, { allowToggle: true, allowKeyValue: true })) {
+				await handleSettingsCommand({
+					command: "auto-title",
+					args: tokens,
+					settings: settingsStore,
+					params,
+					ui: ctx.ui,
+					describe,
+					onChange: (change) => {
+						if (change.action === "reset") {
+							disabled = false;
+							attempted = false;
+							return;
+						}
+						if (change.key === "enabled") {
+							const enabled = change.action === "set" ? change.value === true : true;
+							disabled = !enabled;
+							if (enabled) attempted = false;
+						}
+					},
+				});
 				return;
 			}
 			if (inFlight) {

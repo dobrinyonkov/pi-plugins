@@ -13,6 +13,7 @@ function fixture() {
   install({
     getSettings: () => ({ autoMode }),
     on: (name: string, handler: Function) => { handlers[name] = handler },
+    registerCommand: () => {},
   } as any)
   const ctx = {
     cwd: "/p", hasUI: true,
@@ -48,6 +49,27 @@ test("hook reviews full arguments, uses current model, session ID and cwd", asyn
   await run("read", { path: "/p/a" })
   expect(calls.at(-1).model).toBe("two")
   expect(calls.at(-1).prompt).toContain("/other")
+})
+
+test("pairs approvals with the preceding completed proposal only, preserving corrections", async () => {
+  const { ctx, calls, run } = fixture()
+  const msg = (role: string, text: string, extra = {}) => ({ type: "message", message: { role, content: [{ type: "text", text }], ...extra } })
+  ctx.sessionManager.getBranch = () => [
+    msg("user", "plan a migration"),
+    msg("assistant", "", { stopReason: "stop", content: [{ type: "thinking", thinking: "PRIVATE" }, { type: "text", text: "1. Back up 2. Migrate" }] }),
+    msg("user", "yes, only #2"),
+    msg("assistant", "ignored plan", { stopReason: "aborted" }),
+    msg("user", "wait, don't migrate"),
+    msg("toolResult", "raw output", { toolName: "bash", isError: false }),
+    msg("assistant", "new plan", { stopReason: "toolUse" }),
+  ] as any
+  await run("bash", { command: "pwd" })
+  const prompt = calls[0].prompt
+  expect(prompt).toContain(JSON.stringify({ precedingAssistant: "1. Back up 2. Migrate", user: "yes, only #2" }))
+  expect(prompt).toContain("wait, don't migrate")
+  for (const hidden of ["PRIVATE", "ignored plan", "new plan", "raw output"]) expect(prompt).not.toContain(hidden)
+  expect((await run("bash", { command: "git reset --hard" })).block).toBe(true)
+  expect(calls).toHaveLength(1)
 })
 
 test("startup status and missing-model warning; noninteractive never overrides", async () => {
